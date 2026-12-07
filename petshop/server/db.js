@@ -1,18 +1,34 @@
-import { DatabaseSync } from 'node:sqlite';
+import { createClient } from '@libsql/client';
 import bcrypt from 'bcryptjs';
 
-export const db = new DatabaseSync(process.env.DB_FILE || 'petshop.db');
-db.exec('PRAGMA foreign_keys = ON');
+// Local: arquivo SQLite. Produção (Vercel): defina TURSO_DATABASE_URL e TURSO_AUTH_TOKEN.
+export const client = createClient({
+  url: process.env.TURSO_DATABASE_URL || 'file:petshop.db',
+  authToken: process.env.TURSO_AUTH_TOKEN,
+});
 
-db.exec(`
+const clean = (rows) => rows.map((r) => ({ ...r }));
+export async function all(sql, args = [], c = client) { return clean((await c.execute({ sql, args })).rows); }
+export async function get(sql, args = [], c = client) { return (await all(sql, args, c))[0]; }
+export async function run(sql, args = [], c = client) {
+  const r = await c.execute({ sql, args });
+  return { id: Number(r.lastInsertRowid ?? 0), changes: r.rowsAffected };
+}
+export async function tx(fn) {
+  const t = await client.transaction('write');
+  try { const r = await fn(t); await t.commit(); return r; }
+  catch (e) { await t.rollback(); throw e; }
+  finally { t.close(); }
+}
+
+const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL,
   phone TEXT, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'customer'
 );
 CREATE TABLE IF NOT EXISTS pets (
   id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  name TEXT NOT NULL, species TEXT NOT NULL, breed TEXT, size TEXT DEFAULT 'M',
-  birthdate TEXT, notes TEXT
+  name TEXT NOT NULL, species TEXT NOT NULL, breed TEXT, size TEXT DEFAULT 'M', birthdate TEXT, notes TEXT
 );
 CREATE TABLE IF NOT EXISTS vaccines (
   id INTEGER PRIMARY KEY, pet_id INTEGER NOT NULL REFERENCES pets(id) ON DELETE CASCADE,
@@ -40,44 +56,41 @@ CREATE TABLE IF NOT EXISTS appointments (
   pet_id INTEGER NOT NULL REFERENCES pets(id), service_id INTEGER NOT NULL REFERENCES services(id),
   date TEXT NOT NULL, time TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'agendado', notes TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-`);
+);`;
 
-// Seed
-if (db.prepare('SELECT COUNT(*) c FROM users').get().c === 0) {
-  const adminEmail = process.env.ADMIN_EMAIL || 'admin@petshop.com';
-  const adminPass = process.env.ADMIN_PASSWORD || 'admin123';
-  db.prepare('INSERT INTO users (name,email,phone,password_hash,role) VALUES (?,?,?,?,?)')
-    .run('Administrador', adminEmail, '', bcrypt.hashSync(adminPass, 10), 'admin');
+const PRODUCTS = [
+  ['Ração Premium Cães Adultos 15kg', 'Ração', 'Alimento completo para cães adultos de porte médio e grande.', 189.9, 30, '🐕'],
+  ['Ração Premium Gatos Castrados 10kg', 'Ração', 'Controle de peso e saúde urinária.', 169.9, 25, '🐈'],
+  ['Ração Filhotes 3kg', 'Ração', 'Nutrição para crescimento saudável.', 74.9, 40, '🐶'],
+  ['Petisco Bifinho Carne 500g', 'Petiscos', 'Macio e saboroso, ideal para adestramento.', 24.9, 60, '🦴'],
+  ['Osso Natural Defumado', 'Petiscos', 'Mastigável de longa duração.', 12.5, 80, '🍖'],
+  ['Bolinha de Borracha', 'Brinquedos', 'Resistente, ótima para brincar de buscar.', 14.9, 50, '🎾'],
+  ['Arranhador para Gatos', 'Brinquedos', 'Poste com sisal e base estável.', 89.9, 15, '🐱'],
+  ['Coleira Ajustável M', 'Acessórios', 'Nylon reforçado com fecho de segurança.', 29.9, 35, '🦮'],
+  ['Cama Confort G', 'Acessórios', 'Cama macia e lavável.', 119.9, 12, '🛏️'],
+  ['Shampoo Neutro 500ml', 'Higiene', 'Para peles sensíveis, pH balanceado.', 32.9, 45, '🧴'],
+  ['Antipulgas Comprimido', 'Saúde', 'Proteção por 3 meses. Consulte o veterinário.', 79.9, 20, '💊'],
+  ['Areia Higiênica 4kg', 'Higiene', 'Alta absorção e controle de odor.', 22.9, 70, '📦'],
+];
+const SERVICES = [
+  ['Banho', 'Banho completo com shampoo adequado e secagem.', 50, 60, '🛁'],
+  ['Tosa Higiênica', 'Corte de pelos em regiões íntimas, patas e barriga.', 40, 30, '✂️'],
+  ['Banho e Tosa', 'Banho completo e tosa na máquina ou tesoura.', 90, 90, '💈'],
+  ['Corte de Unhas', 'Corte e lixa das unhas com todo cuidado.', 20, 30, '💅'],
+  ['Hidratação', 'Hidratação profunda dos pelos.', 45, 30, '💧'],
+];
 
-  const ps = db.prepare('INSERT INTO products (name,category,description,price,stock,emoji) VALUES (?,?,?,?,?,?)');
-  [
-    ['Ração Premium Cães Adultos 15kg', 'Ração', 'Alimento completo para cães adultos de porte médio e grande.', 189.9, 30, '🐕'],
-    ['Ração Premium Gatos Castrados 10kg', 'Ração', 'Controle de peso e saúde urinária.', 169.9, 25, '🐈'],
-    ['Ração Filhotes 3kg', 'Ração', 'Nutrição para crescimento saudável.', 74.9, 40, '🐶'],
-    ['Petisco Bifinho Carne 500g', 'Petiscos', 'Macio e saboroso, ideal para adestramento.', 24.9, 60, '🦴'],
-    ['Osso Natural Defumado', 'Petiscos', 'Mastigável de longa duração.', 12.5, 80, '🍖'],
-    ['Bolinha de Borracha', 'Brinquedos', 'Resistente, ótima para brincar de buscar.', 14.9, 50, '🎾'],
-    ['Arranhador para Gatos', 'Brinquedos', 'Poste com sisal e base estável.', 89.9, 15, '🐱'],
-    ['Coleira Ajustável M', 'Acessórios', 'Nylon reforçado com fecho de segurança.', 29.9, 35, '🦮'],
-    ['Cama Confort G', 'Acessórios', 'Cama macia e lavável.', 119.9, 12, '🛏️'],
-    ['Shampoo Neutro 500ml', 'Higiene', 'Para peles sensíveis, pH balanceado.', 32.9, 45, '🧴'],
-    ['Antipulgas Comprimido', 'Saúde', 'Proteção por 3 meses. Consulte o veterinário.', 79.9, 20, '💊'],
-    ['Areia Higiênica 4kg', 'Higiene', 'Alta absorção e controle de odor.', 22.9, 70, '📦'],
-  ].forEach((p) => ps.run(...p));
-
-  const ss = db.prepare('INSERT INTO services (name,description,price,duration_min,emoji) VALUES (?,?,?,?,?)');
-  [
-    ['Banho', 'Banho completo com shampoo adequado e secagem.', 50, 60, '🛁'],
-    ['Tosa Higiênica', 'Corte de pelos em regiões íntimas, patas e barriga.', 40, 30, '✂️'],
-    ['Banho e Tosa', 'Banho completo e tosa na máquina ou tesoura.', 90, 90, '💈'],
-    ['Corte de Unhas', 'Corte e lixa das unhas com todo cuidado.', 20, 30, '💅'],
-    ['Hidratação', 'Hidratação profunda dos pelos.', 45, 30, '💧'],
-  ].forEach((s) => ss.run(...s));
+async function init() {
+  await client.executeMultiple(SCHEMA);
+  if ((await get('SELECT COUNT(*) c FROM users')).c === 0) {
+    const email = process.env.ADMIN_EMAIL || 'admin@petshop.com';
+    const pass = process.env.ADMIN_PASSWORD || 'admin123';
+    await client.batch([
+      { sql: 'INSERT INTO users (name,email,phone,password_hash,role) VALUES (?,?,?,?,?)', args: ['Administrador', email, '', bcrypt.hashSync(pass, 10), 'admin'] },
+      ...PRODUCTS.map((p) => ({ sql: 'INSERT INTO products (name,category,description,price,stock,emoji) VALUES (?,?,?,?,?,?)', args: p })),
+      ...SERVICES.map((s) => ({ sql: 'INSERT INTO services (name,description,price,duration_min,emoji) VALUES (?,?,?,?,?)', args: s })),
+    ], 'write');
+  }
 }
-
-export function tx(fn) {
-  db.exec('BEGIN');
-  try { const r = fn(); db.exec('COMMIT'); return r; }
-  catch (e) { db.exec('ROLLBACK'); throw e; }
-}
+export const ready = init();
+ready.catch(() => {}); // erro é tratado no middleware da app
